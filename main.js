@@ -90,7 +90,8 @@ pista.rotation.x = -Math.PI/2;
 pista.position.y = pos_y - 0.36;
 
 //Configuração da calaçada
-const form_calc = new THREE.PlaneGeometry(3, 1000);
+var larg_calc = 3;
+const form_calc = new THREE.PlaneGeometry(larg_calc, 1000);
 const mat_calc = new THREE.MeshBasicMaterial({ color: 0x555555});
 const calcadaD = new THREE.Mesh(form_calc, mat_calc);
 const calcadaE = new THREE.Mesh(form_calc, mat_calc);
@@ -123,14 +124,14 @@ scene.add(estrada);
 scene.add(terra);
 
 //-------------------------------- MUROS --------------------------------
-const form_muro = new THREE.BoxGeometry(1, 2, 1000);
-const mat_muro = new THREE.MeshBasicMaterial({ color: 0x888888 });
+const form_muro = new THREE.BoxGeometry(1, 4, 1000);
+const mat_muro = new THREE.MeshBasicMaterial({ color: 0xE1FF00 });
 
 const muroD = new THREE.Mesh(form_muro, mat_muro);
 const muroE = new THREE.Mesh(form_muro, mat_muro);
 
-muroD.position.set((larg_pista / 2) + 0.25, pos_y, 0);
-muroE.position.set(-(larg_pista / 2) - 0.25, pos_y, 0);
+muroD.position.set((larg_pista / 2) + larg_calc, pos_y, 0);
+muroE.position.set(-(larg_pista / 2) - larg_calc, pos_y, 0);
 
 scene.add(muroD);
 scene.add(muroE);
@@ -145,11 +146,11 @@ const form_moedas = new THREE.CylinderGeometry(0.5, 0.5, 0.1, 128);
 const mat_moedas = new THREE.MeshBasicMaterial({ color: 0xFFD700 });
 
 const posicoesMoedas = [ //local das moedas
-    new THREE.Vector3(0, 0, -20),
-    new THREE.Vector3(3, 0, -40),
-    new THREE.Vector3(-3, 0, -60),
-    new THREE.Vector3(0, 0, -80),
-    new THREE.Vector3(3, 0, -100),
+    new THREE.Vector3(0, 0, -25),
+    new THREE.Vector3(3, 0, -50),
+    new THREE.Vector3(-3, 0, -75),
+    new THREE.Vector3(0, 0, -100),
+    new THREE.Vector3(3, 0, -125),
 ];
 
 const moedas = posicoesMoedas.map(pos => {
@@ -183,14 +184,90 @@ document.addEventListener("keyup", (event) => {
 });
 
 
-const velocidadeMax = 0.5;
-const aceleracao = 0.02;
+const velocidadeMax = 0.2;
+const aceleracao = 0.0125;
 const atrito = 0.01;
-const velocidadeGiro = 0.03;
+const velocidadeGiro = 0.02;
 
 let velocidadeAtual = 0;
 
 let velocidade = 0;
+
+//-------------------------------- MOVENET --------------------------------
+const video = document.createElement("video");
+video.style.position = "fixed";
+video.style.bottom = "20px";
+video.style.right = "20px";
+video.style.width = "200px";
+video.style.borderRadius = "10px";
+video.style.border = "2px solid white";
+video.style.zIndex = "999";
+document.body.appendChild(video);
+
+let inclinacao = 0;
+let acelerarPose = false;
+let rePose = false;
+let detector;
+
+async function iniciarMoveNet() {
+    detector = await poseDetection.createDetector(
+        poseDetection.SupportedModels.MoveNet,
+        { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING }
+    );
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 320, height: 240 }
+    });
+    video.srcObject = stream;
+    video.play();
+
+    detectarPose();
+}
+
+let ultimaDeteccao = 0;
+
+async function detectarPose() {
+    requestAnimationFrame(detectarPose);
+
+    if (video.readyState < 2) return;
+
+    const agora = performance.now();
+    if (agora - ultimaDeteccao < 100) return;
+    ultimaDeteccao = agora;
+
+    const poses = await detector.estimatePoses(video);
+
+    if (poses.length > 0) {
+        const keypoints = poses[0].keypoints;
+
+        const ombroE = keypoints[5];
+        const ombroD = keypoints[6];
+        const quadrilE = keypoints[11];
+        const quadrilD = keypoints[12];
+
+        if (ombroE.score > 0.3 && ombroD.score > 0.3) {
+            const diffOmbro = ombroE.y - ombroD.y;
+            if (diffOmbro > 15) {
+                inclinacao = -1;
+            } else if (diffOmbro < -15) {
+                inclinacao = 1;
+            } else {
+                inclinacao = 0;
+            }
+        }
+
+        const ombroMedio = (ombroE.y + ombroD.y) / 2;
+        acelerarPose = ombroMedio > 180;  // ombros = acelera
+        rePose = ombroMedio < 178;        // ombros muito abaixo = ré ("longe")
+        console.log("ombroMedio:", ombroMedio, "rePose:", rePose);
+        if (poses.length > 0) {
+            const keypoints = poses[0].keypoints;
+            console.log("inclinacao:", inclinacao, "acelerarPose:", acelerarPose);
+        }
+    }
+}
+
+iniciarMoveNet();
 
 const offset = new THREE.Vector3(0, 3, 8);
 function animate() {
@@ -220,10 +297,28 @@ function animate() {
     }
 
     // direção
-    if (keys["a"]) {
+// direção por teclado ou pose
+if (keys["a"] || inclinacao === -1) {
+    carro.rotation.y -= velocidadeGiro * velocidadeAtual;
+}
+if (keys["d"] || inclinacao === 1) {
+    carro.rotation.y += velocidadeGiro * velocidadeAtual;
+}
+
+// aceleração por pose
+// aceleração por pose
+if (acelerarPose) {
+    velocidadeAtual -= aceleracao;
+}
+if (rePose) {
+    velocidadeAtual += aceleracao;
+}
+
+// direção por pose (só funciona se estiver em movimento)
+    if (inclinacao === -1) {
         carro.rotation.y -= velocidadeGiro * velocidadeAtual;
     }
-    if (keys["d"]) {
+    if (inclinacao === 1) {
         carro.rotation.y += velocidadeGiro * velocidadeAtual;
     }
 
@@ -239,11 +334,11 @@ function animate() {
 
     for (const boxMuro of muros) {
         if (boxCarro.intersectsBox(boxMuro)) {
-        carro.position.copy(posicaoAnterior);
-        carro.rotation.y = rotacaoAnterior;
-        velocidadeAtual = 0;
-        break;
-    }
+            carro.position.copy(posicaoAnterior);
+            carro.rotation.y = rotacaoAnterior;
+            velocidadeAtual = 0;
+            break;
+        }
     }
 
     // coleta de cubos
@@ -273,8 +368,7 @@ function animate() {
     );
 
     camera.lookAt(carro.position);
-
     renderer.render(scene, camera);
 }
 
-animate();
+animate(); 
